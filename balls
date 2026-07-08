@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Collision Lab</title>
+<style>
+  :root{
+    --bg-0:#070a12;
+    --bg-1:#0d1420;
+    --grid:#141d2e;
+    --phosphor:#7CFFB2;
+    --phosphor-dim:#3d8f66;
+    --amber:#FFB454;
+    --violet:#B39CFF;
+    --red:#FF6B6B;
+    --panel-border:#1c2740;
+  }
+  *{box-sizing:border-box;}
+  html,body{
+    margin:0;padding:0;overflow:hidden;
+    background:var(--bg-0);
+    font-family: 'Courier New', ui-monospace, monospace;
+    height:100%;width:100%;
+  }
+  canvas{
+    display:block;
+    position:absolute;top:0;left:0;
+    background:
+      radial-gradient(ellipse at 50% 0%, var(--bg-1), var(--bg-0) 70%);
+  }
+  #hud{
+    position:absolute;top:14px;left:14px;
+    color:var(--phosphor);
+    background:rgba(7,10,18,0.72);
+    border:1px solid var(--panel-border);
+    border-left:3px solid var(--phosphor-dim);
+    padding:12px 16px;
+    font-size:12px;
+    line-height:1.55;
+    letter-spacing:0.3px;
+    max-width:290px;
+    backdrop-filter: blur(2px);
+    box-shadow: 0 0 24px rgba(124,255,178,0.05);
+  }
+  #hud h1{
+    font-size:13px;
+    margin:0 0 8px 0;
+    color:var(--phosphor);
+    text-transform:uppercase;
+    letter-spacing:2px;
+    font-weight:700;
+    display:flex;align-items:center;gap:8px;
+  }
+  #hud h1::before{
+    content:"";
+    width:8px;height:8px;
+    border-radius:50%;
+    background:var(--phosphor);
+    box-shadow:0 0 8px var(--phosphor);
+    display:inline-block;
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{opacity:1; transform:scale(1);}
+    50%{opacity:0.4; transform:scale(0.7);}
+  }
+  #hud .rule{margin:3px 0; color:#c9d6e3;}
+  #hud .rule b{color:var(--amber);}
+  #hud .divider{
+    border:none;border-top:1px dashed var(--panel-border);
+    margin:9px 0;
+  }
+  #stats{color:var(--violet); font-size:11.5px;}
+  #stats span{color:var(--phosphor);}
+  #controls{
+    position:absolute; bottom:14px; left:14px;
+    display:flex; gap:8px; flex-wrap:wrap; max-width:320px;
+  }
+  button{
+    font-family:inherit;
+    background:var(--bg-1);
+    color:var(--phosphor);
+    border:1px solid var(--panel-border);
+    border-bottom:2px solid var(--phosphor-dim);
+    padding:8px 12px;
+    font-size:11px;
+    letter-spacing:1px;
+    text-transform:uppercase;
+    cursor:pointer;
+    border-radius:2px;
+    transition:all 0.12s ease;
+  }
+  button:hover{
+    background:#132015;
+    color:#fff;
+    border-bottom-color:var(--phosphor);
+    transform:translateY(-1px);
+  }
+  button:active{transform:translateY(0);}
+  #hint{
+    position:absolute; bottom:14px; right:14px;
+    color:var(--phosphor-dim);
+    font-size:11px;
+    text-align:right;
+    max-width:220px;
+    line-height:1.5;
+  }
+  ::selection{background:var(--phosphor); color:#000;}
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <h1>Collision Lab</h1>
+  <div class="rule"><b>Same color</b> → merge (area conserved)</div>
+  <div class="rule"><b>Diff color, similar size</b> → elastic bounce + flash</div>
+  <div class="rule"><b>Diff color, size ≥2×</b> → big one splits in two</div>
+  <div class="rule"><b>Diff color, mid gap</b> → normal bounce</div>
+  <hr class="divider">
+  <div id="stats">
+    balls: <span id="ballCount">0</span> &nbsp;|&nbsp;
+    total area: <span id="totalArea">0</span>
+  </div>
+</div>
+
+<div id="controls">
+  <button id="addBall">+ Add Ball</button>
+  <button id="addFive">+ Add 5</button>
+  <button id="reset">Reset</button>
+  <button id="toggleGravity">Gravity: Off</button>
+</div>
+
+<div id="hint">click canvas to drop a ball<br>where you click</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W, H;
+  function resize(){
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  // ---------- palette ----------
+  const COLORS = [
+    '#FF6B6B', // red
+    '#5AC8FA', // blue
+    '#FFD166', // gold
+    '#7CFFB2', // green
+    '#B39CFF', // violet
+    '#FF9E6B', // orange
+  ];
+
+  const NEARLY_EQUAL_RATIO = 1.25; // radius ratio <= this => "nearly equal"
+  const SPLIT_RATIO = 2.0;         // radius ratio >= this => split
+  let gravityOn = false;
+  const GRAVITY = 220; // px/s^2
+
+  let idCounter = 1;
+  function makeBall(x, y, r, color, vx, vy){
+    return {
+      id: idCounter++,
+      x, y, r,
+      color,
+      vx: vx !== undefined ? vx : (Math.random()*2-1)*140,
+      vy: vy !== undefined ? vy : (Math.random()*2-1)*140,
+      mass: r*r, // proportional to area
+      consumed: false,
+      spawnT: performance.now()
+    };
+  }
+
+  function randomBall(x, y){
+    const r = 14 + Math.random()*26;
+    const color = COLORS[Math.floor(Math.random()*COLORS.length)];
+    x = x !== undefined ? x : Math.random()*W;
+    y = y !== undefined ? y : Math.random()*H;
+    return makeBall(x, y, r, color);
+  }
+
+  let balls = [];
+  let effects = []; // {type:'flash'|'burst', x,y,r,color,t0,life}
+
+  function seed(n){
+    balls = [];
+    effects = [];
+    for(let i=0;i<n;i++){
+      balls.push(randomBall());
+    }
+  }
+  seed(14);
+
+  // ---------- effects ----------
+  function addFlash(x, y, r, color){
+    effects.push({type:'flash', x, y, r, color, t0:performance.now(), life:380});
+  }
+  function addBurst(x, y, color){
+    const particles = [];
+    const n = 14;
+    for(let i=0;i<n;i++){
+      const ang = (i/n)*Math.PI*2 + Math.random()*0.3;
+      const spd = 90 + Math.random()*160;
+      particles.push({
+        x, y,
+        vx: Math.cos(ang)*spd,
+        vy: Math.sin(ang)*spd,
+      });
+    }
+    effects.push({type:'burst', particles, color, t0:performance.now(), life:520});
+  }
+  function addMergePulse(x, y, r, color){
+    effects.push({type:'pulse', x, y, r, color, t0:performance.now(), life:420});
+  }
+
+  // ---------- collision helpers ----------
+  function elasticBounce(a, b, boost){
+    boost = boost || 1;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    let dist = Math.sqrt(dx*dx + dy*dy);
+    if(dist === 0){ dist = 0.01; }
+    const nx = dx/dist, ny = dy/dist;
+    const tx = -ny, ty = nx;
+
+    // separate overlap
+    const overlap = (a.r + b.r) - dist;
+    if(overlap > 0){
+      const totalMass = a.mass + b.mass;
+      a.x -= nx * overlap * (b.mass/totalMass);
+      a.y -= ny * overlap * (b.mass/totalMass);
+      b.x += nx * overlap * (a.mass/totalMass);
+      b.y += ny * overlap * (a.mass/totalMass);
+    }
+
+    const v1n = a.vx*nx + a.vy*ny;
+    const v1t = a.vx*tx + a.vy*ty;
+    const v2n = b.vx*nx + b.vy*ny;
+    const v2t = b.vx*tx + b.vy*ty;
+
+    const m1 = a.mass, m2 = b.mass;
+    let v1nAfter = ((v1n*(m1-m2) + 2*m2*v2n) / (m1+m2)) * boost;
+    let v2nAfter = ((v2n*(m2-m1) + 2*m1*v1n) / (m1+m2)) * boost;
+
+    a.vx = v1nAfter*nx + v1t*tx;
+    a.vy = v1nAfter*ny + v1t*ty;
+    b.vx = v2nAfter*nx + v2t*tx;
+    b.vy = v2nAfter*ny + v2t*ty;
+  }
+
+  function mergeBalls(a, b){
+    const newArea = Math.PI*a.r*a.r + Math.PI*b.r*b.r;
+    const newR = Math.sqrt(newArea/Math.PI);
+    const totalMass = a.mass + b.mass;
+    const nx = (a.x*a.mass + b.x*b.mass)/totalMass;
+    const ny = (a.y*a.mass + b.y*b.mass)/totalMass;
+    const nvx = (a.vx*a.mass + b.vx*b.mass)/totalMass;
+    const nvy = (a.vy*a.mass + b.vy*b.mass)/totalMass;
+    const merged = makeBall(nx, ny, newR, a.color, nvx, nvy);
+    addMergePulse(nx, ny, newR, a.color);
+    return merged;
+  }
+
+  function splitBall(big, small){
+    // big splits into two equal-area balls, total area conserved
+    const halfArea = (Math.PI*big.r*big.r)/2;
+    const newR = Math.sqrt(halfArea/Math.PI);
+    const dx = big.x - small.x, dy = big.y - small.y;
+    let dist = Math.sqrt(dx*dx+dy*dy);
+    if(dist===0) dist = 0.01;
+    const nx = dx/dist, ny = dy/dist; // direction away from small ball
+    const tx = -ny, ty = nx;
+
+    const speed = Math.max(Math.hypot(big.vx,big.vy), 60);
+    const spread = 70; // perpendicular recoil speed
+
+    const off = big.r*0.55;
+    const p1x = big.x + nx*off + tx*off*0.6;
+    const p1y = big.y + ny*off + ty*off*0.6;
+    const p2x = big.x + nx*off - tx*off*0.6;
+    const p2y = big.y + ny*off - ty*off*0.6;
+
+    const piece1 = makeBall(p1x, p1y, newR, big.color,
+      nx*speed*0.8 + tx*spread, ny*speed*0.8 + ty*spread);
+    const piece2 = makeBall(p2x, p2y, newR, big.color,
+      nx*speed*0.8 - tx*spread, ny*speed*0.8 - ty*spread);
+
+    addBurst(big.x, big.y, big.color);
+    return [piece1, piece2];
+  }
+
+  // ---------- main physics step ----------
+  function step(dt){
+    // integrate motion
+    for(const b of balls){
+      if(gravityOn) b.vy += GRAVITY*dt;
+      b.x += b.vx*dt;
+      b.y += b.vy*dt;
+
+      // wall bounce
+      if(b.x - b.r < 0){ b.x = b.r; b.vx *= -1; }
+      if(b.x + b.r > W){ b.x = W - b.r; b.vx *= -1; }
+      if(b.y - b.r < 0){ b.y = b.r; b.vy *= -1; }
+      if(b.y + b.r > H){ b.y = H - b.r; b.vy *= -0.98; }
+    }
+
+    // collision detection (pairwise, once per frame)
+    const toRemove = new Set();
+    const toAdd = [];
+
+    for(let i=0;i<balls.length;i++){
+      const a = balls[i];
+      if(toRemove.has(a.id)) continue;
+      for(let j=i+1;j<balls.length;j++){
+        const b = balls[j];
+        if(toRemove.has(a.id) || toRemove.has(b.id)) continue;
+        const dx = b.x-a.x, dy=b.y-a.y;
+        const dist = Math.sqrt(dx*dx+dy*dy);
+        if(dist < a.r + b.r){
+          if(a.color === b.color){
+            // MERGE
+            const merged = mergeBalls(a,b);
+            toRemove.add(a.id); toRemove.add(b.id);
+            toAdd.push(merged);
+          } else {
+            const bigger = a.r >= b.r ? a : b;
+            const smaller = a.r >= b.r ? b : a;
+            const ratio = bigger.r / smaller.r;
+
+            if(ratio <= NEARLY_EQUAL_RATIO){
+              // strong elastic bounce + flash
+              elasticBounce(a, b, 1.18);
+              const mx = (a.x+b.x)/2, my=(a.y+b.y)/2;
+              addFlash(mx, my, Math.max(a.r,b.r)*1.3, '#ffffff');
+            } else if(ratio >= SPLIT_RATIO){
+              // bigger splits into two, smaller bounces normally off remainder
+              const pieces = splitBall(bigger, smaller);
+              toRemove.add(bigger.id);
+              toAdd.push(pieces[0], pieces[1]);
+              // give smaller ball a normal bounce reaction too
+              const dx2 = smaller.x-bigger.x, dy2 = smaller.y-bigger.y;
+              let d2 = Math.sqrt(dx2*dx2+dy2*dy2) || 0.01;
+              smaller.vx += (dx2/d2)*80;
+              smaller.vy += (dy2/d2)*80;
+            } else {
+              // normal bounce
+              elasticBounce(a, b, 1.0);
+            }
+          }
+        }
+      }
+    }
+
+    if(toRemove.size){
+      balls = balls.filter(b => !toRemove.has(b.id));
+    }
+    if(toAdd.length){
+      balls.push(...toAdd);
+    }
+
+    // cap ball count to keep things sane
+    if(balls.length > 160){
+      balls.length = 160;
+    }
+  }
+
+  // ---------- drawing ----------
+  function hexToRgba(hex, alpha){
+    const h = hex.replace('#','');
+    const r = parseInt(h.substring(0,2),16);
+    const g = parseInt(h.substring(2,4),16);
+    const bch = parseInt(h.substring(4,6),16);
+    return `rgba(${r},${g},${bch},${alpha})`;
+  }
+
+  function drawBall(b){
+    ctx.save();
+    // soft glow
+    const grad = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.r*1.9);
+    grad.addColorStop(0, hexToRgba(b.color, 0.25));
+    grad.addColorStop(1, hexToRgba(b.color, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r*1.9, 0, Math.PI*2);
+    ctx.fill();
+
+    // body
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+    ctx.fillStyle = hexToRgba(b.color, 0.85);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = hexToRgba(b.color, 1);
+    ctx.stroke();
+
+    // highlight
+    ctx.beginPath();
+    ctx.arc(b.x - b.r*0.32, b.y - b.r*0.32, b.r*0.28, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawEffects(now){
+    effects = effects.filter(e => now - e.t0 < e.life);
+    for(const e of effects){
+      const t = (now - e.t0) / e.life;
+      if(e.type === 'flash'){
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = e.color;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r * (0.6 + t*0.9), 0, Math.PI*2);
+        ctx.stroke();
+        ctx.restore();
+      } else if(e.type === 'pulse'){
+        ctx.save();
+        ctx.globalAlpha = 0.7*(1 - t);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = e.color;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.r * (0.5 + t*1.3), 0, Math.PI*2);
+        ctx.stroke();
+        ctx.restore();
+      } else if(e.type === 'burst'){
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = e.color;
+        for(const p of e.particles){
+          const px = p.x + p.vx*t*0.55;
+          const py = p.y + p.vy*t*0.55;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.6, 0, Math.PI*2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawGrid(){
+    ctx.save();
+    ctx.strokeStyle = 'rgba(124,255,178,0.035)';
+    ctx.lineWidth = 1;
+    const step = 42;
+    for(let x=0;x<W;x+=step){
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke();
+    }
+    for(let y=0;y<H;y+=step){
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---------- HUD stats ----------
+  const ballCountEl = document.getElementById('ballCount');
+  const totalAreaEl = document.getElementById('totalArea');
+  function updateStats(){
+    let area = 0;
+    for(const b of balls) area += Math.PI*b.r*b.r;
+    ballCountEl.textContent = balls.length;
+    totalAreaEl.textContent = Math.round(area).toLocaleString();
+  }
+
+  // ---------- main loop ----------
+  let lastT = performance.now();
+  function loop(now){
+    const dt = Math.min((now - lastT)/1000, 0.033);
+    lastT = now;
+
+    step(dt);
+
+    ctx.clearRect(0,0,W,H);
+    drawGrid();
+    for(const b of balls) drawBall(b);
+    drawEffects(now);
+    updateStats();
+
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // ---------- controls ----------
+  document.getElementById('addBall').addEventListener('click', () => {
+    balls.push(randomBall());
+  });
+  document.getElementById('addFive').addEventListener('click', () => {
+    for(let i=0;i<5;i++) balls.push(randomBall());
+  });
+  document.getElementById('reset').addEventListener('click', () => {
+    seed(14);
+  });
+  document.getElementById('toggleGravity').addEventListener('click', (e) => {
+    gravityOn = !gravityOn;
+    e.target.textContent = 'Gravity: ' + (gravityOn ? 'On' : 'Off');
+  });
+  canvas.addEventListener('click', (e) => {
+    balls.push(randomBall(e.clientX, e.clientY));
+  });
+
+})();
+</script>
+
+</body>
+</html>
